@@ -452,7 +452,7 @@ export class AcpWorker {
       const agent = this.connection.agent;
       const init = await this.withSignal(agent.request(methods.agent.initialize, {
         protocolVersion: 1,
-        clientCapabilities: {},
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
         clientInfo: { name: PROVIDER_ID, title: "OpenCode Antigravity", version: PLUGIN_VERSION },
       }), signal);
       this.initValue = init;
@@ -470,7 +470,7 @@ export class AcpWorker {
     const request = {
       cwd: this.options.cwd,
       mcpServers: this.options.mcpServers ?? [],
-      _meta: { agy: { enabledTools: [] } },
+      _meta: { agy: { enabledTools: [] }, antigravity: { disabledTools: ["run_workflow"] } },
     };
     if (this.options.sessionId && this.initValue?.agentCapabilities?.loadSession === true) {
       try {

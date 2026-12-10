@@ -9,11 +9,10 @@ import { info, warn } from "./log.js";
  * SHA-256 of the official Antigravity ACP runtime that answers agy's own
  * `/usage` command, per `${platform}-${arch}`.
  *
- * The runtime the fork pins for model traffic (1.3.0) does not implement
- * that command at all: it forwards `/usage` to the model as a prompt. The
- * quota worker therefore runs on this runtime instead. It exposes no host
- * tools, so the host-tool isolation profile does not apply to it: the worker
- * only sends `/usage` and reads the reply.
+ * The model-traffic runtime (1.5.2) implements that command, but the
+ * quota worker deliberately runs on this managed runtime instead. It
+ * exposes no host tools, so the host-tool isolation profile does not
+ * apply to it: the worker only sends `/usage` and reads the reply.
  *
  * To re-pin, install the runtime from the official release and run
  * sha256sum on `agy_acp_server.par`.

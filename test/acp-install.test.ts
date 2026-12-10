@@ -31,7 +31,7 @@ test("pinned checksum rejects a tampered archive without leaving an executable",
     expect(() => verifyAcpArchive(tampered, createHash("sha256").update(archive).digest("hex"))).toThrow(/checksum mismatch/);
     // The damaged archive is also rejected end to end (fixture pin is the
     // untampered hash, so the altered bytes fail verification).
-    const directory = join(root, "acp-server-1.3.0");
+    const directory = join(root, "acp-server-1.5.2");
     const download = (async () => new Response(tampered)) as typeof fetch;
     await expect(installAcpServer(directory, download)).rejects.toThrow(/checksum mismatch/);
     await expect(stat(join(directory, distribution.executable))).rejects.toThrow();
@@ -60,7 +60,7 @@ test("first-use install extracts the pair once across concurrent requests and re
     return new Response(archive);
   }) as typeof fetch;
   try {
-    const directory = join(root, "acp-server-1.3.0");
+    const directory = join(root, "acp-server-1.5.2");
     await mkdir(directory, { recursive: true });
     const dead = Bun.spawn([process.execPath, "--eval", ""], { stdout: "ignore", stderr: "ignore" });
     const deadPid = dead.pid;
