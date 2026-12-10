@@ -1,10 +1,12 @@
-import { access, chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { unzipSync } from "fflate";
 import { acquireFileLock } from "./file-lock.js";
+import { compareRuntimeVersions, fetchRuntimeCatalog, latestManifestRelease, manifestPlatformKey, type RuntimeRelease, type RuntimeReleaseAsset } from "./runtime-catalog.js";
+import { warn } from "./log.js";
 
 export const ACP_VERSION = "1.5.2";
 
@@ -38,8 +40,45 @@ export function acpDistribution(platform = process.platform, arch = process.arch
   };
 }
 
-export function acpInstallDirectory(): string {
-  return join(process.env.XDG_DATA_HOME?.trim() || join(homedir(), ".local", "share"), "opencode-antigravity", `acp-server-${ACP_VERSION}`);
+export function acpInstallDirectory(version: string = ACP_VERSION): string {
+  return join(process.env.XDG_DATA_HOME?.trim() || join(homedir(), ".local", "share"), "opencode-antigravity", `acp-server-${version}`);
+}
+
+export type RuntimeUpdateMode = "automatic" | "notify" | "manual";
+
+/** Pi parity (`runtimeUpdates`): automatic installs the newest signed-catalog
+ * release, notify keeps the newest installed runtime (or the pinned fallback)
+ * and only reports the newer release, manual always uses the pinned fallback. */
+export function runtimeUpdateMode(environment: NodeJS.ProcessEnv = process.env): RuntimeUpdateMode {
+  const value = environment.OPENCODE_ANTIGRAVITY_RUNTIME_UPDATE?.trim().toLowerCase();
+  return value === "notify" || value === "manual" ? value : "automatic";
+}
+
+async function pairReady(directory: string, executable: string, companion: string): Promise<boolean> {
+  try {
+    await Promise.all([executable, companion].map((name) =>
+      access(join(directory, name), process.platform === "win32" ? constants.F_OK : constants.X_OK),
+    ));
+    return true;
+  } catch { return false; }
+}
+
+/** Newest already-installed managed runtime directory, if any. */
+export async function newestInstalledRuntime(): Promise<{ directory: string; version: string; executableName: string; companionName: string } | undefined> {
+  const base = join(process.env.XDG_DATA_HOME?.trim() || join(homedir(), ".local", "share"), "opencode-antigravity");
+  let entries: string[];
+  try { entries = await readdir(base); } catch { return undefined; }
+  const distribution = acpDistribution();
+  const versions = entries
+    .filter((name) => /^acp-server-\d+\.\d+\.\d+$/u.test(name))
+    .map((name) => ({ directory: join(base, name), version: name.slice("acp-server-".length) }))
+    .sort((left, right) => compareRuntimeVersions(right.version, left.version));
+  for (const candidate of versions) {
+    if (await pairReady(candidate.directory, distribution.executable, distribution.companion)) {
+      return { ...candidate, executableName: distribution.executable, companionName: distribution.companion };
+    }
+  }
+  return undefined;
 }
 
 /** Reject an archive whose SHA-256 does not match the pinned official value. */
@@ -64,41 +103,82 @@ export function unpackAcpArchive(bytes: Uint8Array, names: string[]): Record<str
   return result;
 }
 
-/** Lazy first-request installation; shared across sessions and server processes. */
-export async function installAcpServer(directory = acpInstallDirectory(), download: typeof fetch = fetch): Promise<string> {
-  const distribution = acpDistribution();
-  const executable = join(directory, distribution.executable);
-  const ready = async () => {
-    try {
-      await Promise.all([distribution.executable, distribution.companion].map((name) =>
-        access(join(directory, name), process.platform === "win32" ? constants.F_OK : constants.X_OK),
-      ));
-      return true;
-    } catch { return false; }
-  };
+async function publishArchive(directory: string, loadBytes: () => Promise<Uint8Array>, executableName: string, companionName: string, marker?: Record<string, unknown>): Promise<string> {
+  const executable = join(directory, executableName);
+  const ready = () => pairReady(directory, executableName, companionName);
   if (await ready()) return executable;
   await mkdir(directory, { recursive: true });
   const release = await acquireFileLock(join(directory, ".install.lock"), 180_000);
   let staging: string | undefined;
   try {
     if (await ready()) return executable;
-    const response = await download(distribution.url, { signal: AbortSignal.timeout(120_000), redirect: "error" });
-    if (!response.ok) throw new Error(`Official ACP download failed: HTTP ${response.status}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (distribution.sha256) verifyAcpArchive(bytes, distribution.sha256);
-    const files = unpackAcpArchive(bytes, [distribution.executable, distribution.companion]);
+    const bytes = await loadBytes();
+    const files = unpackAcpArchive(bytes, [executableName, companionName]);
     staging = await mkdtemp(join(directory, ".install-"));
-    for (const [name, bytes] of Object.entries(files)) {
-      await writeFile(join(staging, name), bytes, { mode: 0o755 });
+    for (const [name, content] of Object.entries(files)) {
+      await writeFile(join(staging, name), content, { mode: 0o755 });
       await chmod(join(staging, name), 0o755);
     }
+    if (marker) await writeFile(join(staging, ".runtime-source.json"), JSON.stringify(marker), { mode: 0o644 });
     // Publish the companion first, and the discoverable ACP executable last.
-    for (const name of [distribution.companion, distribution.executable]) {
+    for (const name of [companionName, executableName]) {
       await rename(join(staging, name), join(directory, name));
     }
+    if (marker) await rename(join(staging, ".runtime-source.json"), join(directory, ".runtime-source.json")).catch(() => undefined);
     return executable;
   } finally {
     try { if (staging) await rm(staging, { recursive: true, force: true }); }
     finally { await release(); }
   }
+}
+
+async function installPinned(directory: string, download: typeof fetch): Promise<string> {
+  const distribution = acpDistribution();
+  if (await pairReady(directory, distribution.executable, distribution.companion)) return join(directory, distribution.executable);
+  return publishArchive(directory, async () => {
+    const response = await download(distribution.url, { signal: AbortSignal.timeout(120_000), redirect: "error" });
+    if (!response.ok) throw new Error(`Official ACP download failed: HTTP ${response.status}`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (distribution.sha256) verifyAcpArchive(bytes, distribution.sha256);
+    return bytes;
+  }, distribution.executable, distribution.companion);
+}
+
+/** Lazy first-request installation; shared across sessions and server processes.
+ * An explicit directory keeps the legacy pinned flow (used by tests). */
+export async function installAcpServer(directory?: string, download: typeof fetch = fetch, catalogFetcher?: typeof fetch): Promise<string> {
+  if (directory !== undefined) return installPinned(directory, download);
+  const mode = runtimeUpdateMode();
+  if (mode !== "manual") {
+    try {
+      const catalog = await fetchRuntimeCatalog(catalogFetcher);
+      const release = latestManifestRelease(catalog);
+      const asset: RuntimeReleaseAsset | undefined = release.platforms[manifestPlatformKey()];
+      if (asset) {
+        const catalogDirectory = acpInstallDirectory(release.version);
+        if (mode === "notify") {
+          const installed = await newestInstalledRuntime();
+          if (installed) {
+            if (compareRuntimeVersions(release.version, installed.version) > 0) {
+              warn("A newer Antigravity ACP runtime is available; staying on the installed release (runtimeUpdates=notify)", { available: release.version, installed: installed.version });
+            }
+            return join(installed.directory, installed.executableName);
+          }
+        }
+        if (mode === "automatic") {
+          if (await pairReady(catalogDirectory, asset.binaryName, asset.harnessName)) return join(catalogDirectory, asset.binaryName);
+          return publishArchive(catalogDirectory, async () => {
+            const response = await download(asset.archive, { signal: AbortSignal.timeout(600_000), redirect: "error" });
+            if (!response.ok) throw new Error(`Official ACP download failed: HTTP ${response.status}`);
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            verifyAcpArchive(bytes, asset.archiveSha256);
+            return bytes;
+          }, asset.binaryName, asset.harnessName, { source: "catalog", version: release.version, archiveSha256: asset.archiveSha256 });
+        }
+      }
+    } catch (error) {
+      warn("Signed runtime catalog unavailable; falling back to the pinned ACP runtime", { cause: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return installPinned(acpInstallDirectory(), download);
 }
