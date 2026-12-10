@@ -4,6 +4,8 @@ import { access, constants } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { info, warn } from "./log.js";
+import { acpInstallDirectory } from "./acp-install.js";
+import { assertHostToolCompatibility } from "./acp-compatibility.js";
 
 /**
  * SHA-256 of the official Antigravity ACP runtime that answers agy's own
@@ -12,13 +14,16 @@ import { info, warn } from "./log.js";
  * The model-traffic runtime (1.5.2) implements that command, but the
  * quota worker deliberately runs on this managed runtime instead. It
  * exposes no host tools, so the host-tool isolation profile does not
- * apply to it: the worker only sends `/usage` and reads the reply.
+ * apply to it: the worker only sends `/usage` and reads the reply. The
+ * model runtime directory is also accepted when its pair passes the
+ * same compatibility profile the model traffic uses.
  *
  * To re-pin, install the runtime from the official release and run
  * sha256sum on `agy_acp_server.par`.
  */
 export const QUOTA_RUNTIME_SHA256: Record<string, string> = {
-  "linux-x64": "8a35f63dd2284e3790a1d97dd0cb2236057c55a0c598b26f3bde022b843d5c04",
+  // ACP 1.5.2 par (same artifact the model runtime pins).
+  "linux-x64": "f472860b79c4816a32817e589afdb01cec0ca731e5fa428eae873b14be12387f",
 };
 
 const EXECUTABLE = "agy_acp_server.par";
@@ -101,6 +106,15 @@ async function resolve(platform: string, arch: string): Promise<{ path: string }
     }
     info("Using the official Antigravity quota runtime", { path });
     return { path };
+  }
+
+  const modelRuntime = join(acpInstallDirectory(), EXECUTABLE);
+  if (await isExecutable(modelRuntime)) {
+    try {
+      await assertHostToolCompatibility(modelRuntime, platform as typeof process.platform, arch as typeof process.arch);
+      info("Using the model ACP runtime for /usage quota", { path: modelRuntime });
+      return { path: modelRuntime };
+    } catch { /* fall through to no-runtime */ }
   }
 
   warn("No official Antigravity runtime that answers /usage is installed", { platform, arch });
