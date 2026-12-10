@@ -224,6 +224,34 @@ input.on("line", (line) => {
     });
   } else if (message?.method === "authenticate") {
     if (process.env.FAKE_ACP_REJECT_AUTHENTICATE) { fail(message.id, -32000, "Unexpected authenticate request"); return; }
+    if (process.env.FAKE_ACP_AUTHENTICATE_FLOW === "1") {
+      void (async () => {
+        const port = Number(process.env.FAKE_ACP_CALLBACK_PORT ?? 53117);
+        const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=${encodeURIComponent(`http://127.0.0.1:${port}/callback`)}&state=fake-state&client_id=fake`;
+        if (process.env.BROWSER) { try { spawnSync(process.env.BROWSER, [authUrl], { stdio: "ignore" }); } catch { /* capture is best-effort in the fake */ } }
+        const geminiHome = process.env.GEMINI_HOME || `${process.env.HOME}/.gemini`;
+        const writeToken = () => {
+          try {
+            fs.mkdirSync(`${geminiHome}/antigravity-acp`, { recursive: true });
+            fs.writeFileSync(`${geminiHome}/antigravity-acp/acp_token.json`, JSON.stringify({ refresh_token: process.env.FAKE_ACP_REFRESH_TOKEN ?? "fake-refresh" }), { mode: 0o600 });
+          } catch { /* token write is best-effort in the fake */ }
+        };
+        const { createServer } = await import("node:http");
+        await new Promise((resolveDone) => {
+          const server = createServer((_req, res) => {
+            res.writeHead(200, { "content-type": "text/plain" });
+            res.end("ok");
+            writeToken();
+            server.close(() => resolveDone());
+          });
+          server.listen(port, "127.0.0.1", () => {
+            setTimeout(() => { writeToken(); server.close(() => resolveDone()); }, 10_000).unref?.();
+          });
+        });
+        respond(message.id, {});
+      })();
+      return;
+    }
     respond(message.id, {});
   } else if (message?.method === "session/new") {
     if (process.env.FAKE_ACP_BROWSER) {

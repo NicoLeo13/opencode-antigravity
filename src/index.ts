@@ -23,6 +23,8 @@ import { ContextTelemetry } from "./telemetry-rpc.js";
 import { onContextSnapshot, readContextSnapshot, markContextStale } from "./telemetry.js";
 import { AgyError, retryAfterSeconds } from "./errors.js";
 import { withAgentSystem } from "./request-instructions.js";
+import { beginAntigravityLogin } from "./login.js";
+import { stageRefreshedCredentials } from "./auth-bridge.js";
 import { warn, info as lifecycleInfo } from "./log.js";
 
 export const PLUGIN_ID = "opencode-antigravity";
@@ -147,13 +149,41 @@ export const AntigravityPlugin = Plugin.define({
         // This is a local adapter, not a Google API-key provider. Keep the
         // integration ID equal to the provider ID for clients such as OpenChamber.
         editor.method.update({ integrationID: INTEGRATION_ID, method: { type: "key", label: "Local Antigravity" } });
+        // Pi parity: environment API key authenticates the ACP server directly.
+        editor.method.update({ integrationID: INTEGRATION_ID, method: { type: "env", names: ["GEMINI_API_KEY", "GOOGLE_API_KEY"] } });
+        // Interactive OAuth login through the official ACP server, with the
+        // headless capture relay when no browser can be opened locally.
+        editor.method.update({
+          integrationID: INTEGRATION_ID,
+          method: { id: "antigravity-oauth", type: "oauth", label: "Google Antigravity (ACP)" },
+          authorize: async () => {
+            const login = await beginAntigravityLogin({ cwd: ctx.location.directory });
+            return {
+              url: login.authorizationUrl,
+              instructions: login.instructions,
+              mode: "code" as const,
+              callback: async (code: string) => {
+                const { refreshToken } = await login.complete(code);
+                return { type: "oauth", methodID: "antigravity-oauth", access: LOCAL_API_KEY, refresh: refreshToken, expires: 4102444800000 } as never;
+              },
+            };
+          },
+          refresh: async (credential: { refresh?: unknown }) => {
+            if (typeof credential?.refresh === "string" && credential.refresh) {
+              await stageRefreshedCredentials(process.env, credential.refresh).catch(() => undefined);
+            }
+            return credential as never;
+          },
+        });
       });
 
-      // Match V1: install the non-secret loopback marker automatically. Google
-      // authentication comes only from the already-authenticated agy CLI.
+      // Match V1: install the non-secret loopback marker automatically when
+      // the user has not connected any credential. Google authentication
+      // comes from the authenticated agy CLI, an interactive OAuth login, or
+      // a Gemini API key in the environment.
       const connection = await ctx.integration.connection.active(INTEGRATION_ID);
       const credential = connection ? await ctx.integration.connection.resolve(connection) : undefined;
-      if (credential?.type !== "key" || credential.key !== LOCAL_API_KEY) {
+      if (!credential) {
         await ctx.integration.connect.key({ integrationID: INTEGRATION_ID, key: LOCAL_API_KEY });
       }
 

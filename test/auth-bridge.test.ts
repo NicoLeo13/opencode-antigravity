@@ -71,3 +71,19 @@ test("CLI login seeds and repairs ACP credentials and follows CLI account change
     expect(JSON.parse(await readFile(settingsPath, "utf8"))).toEqual({ auth: { type: "oauth-personal" }, other: true });
   } finally { await rm(home, { recursive: true, force: true }); }
 });
+
+test("a Gemini API key in the environment bridges without CLI OAuth staging", async () => {
+  const home = await mkdtemp(join(tmpdir(), "agy-api-key-"));
+  try {
+    const env = { GEMINI_HOME: home, GEMINI_API_KEY: "fixture-key" };
+    expect(await bridgeCliAuthentication(env)).toBe(true);
+    await expect(stat(join(home, "antigravity-acp/acp_token.json"))).rejects.toThrow();
+    const { effectiveAuth } = await import("../src/effective-auth.js");
+    const withKey = await effectiveAuth(env);
+    expect(withKey.method).toBe("gemini-api-key");
+    expect(withKey.settings.auth).toEqual({ type: "api_key" });
+    const withoutKey = await effectiveAuth({ GEMINI_HOME: home });
+    expect(withoutKey.method).toBe("oauth-personal");
+    expect(withKey.scope).not.toBe(withoutKey.scope);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});

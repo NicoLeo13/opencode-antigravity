@@ -14,8 +14,9 @@ async function object(path: string): Promise<Record<string, any>> {
 export async function effectiveAuth(environment: NodeJS.ProcessEnv = process.env) {
   const home = geminiHome(environment);
   const settings = await object(join(home, "antigravity-acp", "settings.json"));
-  const method = "oauth-personal";
-  const auth = { ...settings.auth, type: method };
+  const apiKey = environment.GEMINI_API_KEY?.trim() || environment.GOOGLE_API_KEY?.trim();
+  const method = apiKey ? "gemini-api-key" : "oauth-personal";
+  const auth = apiKey ? { type: "api_key" } : { ...settings.auth, type: method };
   const adcPath = environment.GOOGLE_APPLICATION_CREDENTIALS || join(environment.CLOUDSDK_CONFIG || join(environment.XDG_CONFIG_HOME || join(environment.HOME || homedir(), ".config"), "gcloud"), "application_default_credentials.json");
   const scope = createHash("sha256").update(JSON.stringify({ home, auth, gcp: settings.gcp,
     revision: await resolveCliRefreshToken(environment),

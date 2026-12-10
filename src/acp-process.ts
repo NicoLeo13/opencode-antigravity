@@ -44,6 +44,12 @@ export type AcpWorkerOptions = {
   stallTimeoutMs?: number;
   onActivity?: () => void;
   hostTools?: boolean;
+  /** Start initialized but without a session; caller authenticates first, then openDeferredSession(). */
+  deferSession?: boolean;
+  /** Let the ACP server open the real browser (OAuth login workers only). */
+  allowExternalBrowser?: boolean;
+  /** Skip the CLI-credentials gate (login workers authenticate explicitly). */
+  skipCliAuthentication?: boolean;
   mcpServers?: Array<{ type: "http"; name: string; url: string; headers: Array<{ name: string; value: string }> }>;
   waitingForTools?: () => boolean;
 };
@@ -118,6 +124,13 @@ type TurnActivityWatchdog = {
   stop: () => void;
   lastActivityAt: () => number;
 };
+
+/** Pi parity: agy's run_workflow tool materializes its built-in skill into
+ * the workspace, so it stays disabled unless explicitly opted in. */
+function nativeWorkflowsEnabled(): boolean {
+  const value = process.env.OPENCODE_ANTIGRAVITY_NATIVE_WORKFLOWS?.trim().toLowerCase();
+  return value === "1" || value === "true";
+}
 
 function createTurnActivityWatchdog(timeoutMs: number, onTimeout: () => void, paused?: () => boolean): TurnActivityWatchdog {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -395,15 +408,17 @@ export class AcpWorker {
     this.stateValue = "starting";
     try {
       const environment = { ...process.env, ...this.options.environment };
-      const browser = await prepareBrowserBlocker(environment);
+      const browser = this.options.allowExternalBrowser ? environment.BROWSER : await prepareBrowserBlocker(environment);
       if (signal?.aborted) throw new AgyAbortError();
       const args = this.options.executableArgs ?? (await detectAcpServer(this.executable)).args;
       if (signal?.aborted) throw new AgyAbortError();
       this.child = spawn(this.executable, args, {
         cwd: this.options.cwd,
         // ACP itself can launch OAuth from session/new or a failed refresh.
-        // Its Python webbrowser controller must never reach the real browser.
-        env: { ...environment, BROWSER: browser },
+        // Its Python webbrowser controller must never reach the real browser
+        // unless this worker explicitly allows external browser opening
+        // (OAuth login workers, where the relay captures the URL instead).
+        env: (() => { const env: Record<string, string | undefined> = { ...environment, AGY_ACP_FORCE_FILE_STORAGE: "1" }; if (browser) env.BROWSER = browser; else delete env.BROWSER; return env; })(),
         stdio: ["pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
@@ -456,7 +471,7 @@ export class AcpWorker {
         clientInfo: { name: PROVIDER_ID, title: "OpenCode Antigravity", version: PLUGIN_VERSION },
       }), signal);
       this.initValue = init;
-      await this.openSession(agent, signal);
+      if (!this.options.deferSession) await this.openSession(agent, signal);
       this.stateValue = "ready";
       info("official Antigravity worker ready", { protocol: init.protocolVersion, session: Boolean(this.sessionIdValue) });
     } catch (error) {
@@ -470,7 +485,7 @@ export class AcpWorker {
     const request = {
       cwd: this.options.cwd,
       mcpServers: this.options.mcpServers ?? [],
-      _meta: { agy: { enabledTools: [] }, antigravity: { disabledTools: ["run_workflow"] } },
+      _meta: { antigravity: { disabledTools: nativeWorkflowsEnabled() ? [] : ["run_workflow"] } },
     };
     if (this.options.sessionId && this.initValue?.agentCapabilities?.loadSession === true) {
       try {
@@ -549,6 +564,26 @@ export class AcpWorker {
     this.turnWatchdog?.touch();
     this.options.onActivity?.();
     this.turnEvents.push({ event: "update", sessionId: params.sessionId, update: params.update });
+  }
+
+  get authMethods(): Array<{ id: string; name: string }> {
+    const methods = this.initValue?.authMethods;
+    if (!Array.isArray(methods)) return [];
+    return methods.filter((method): method is { id: string; name: string } =>
+      !!method && typeof method === "object" &&
+      typeof (method as { id?: unknown }).id === "string" &&
+      typeof (method as { name?: unknown }).name === "string");
+  }
+
+  async authenticate(methodId: string, signal?: AbortSignal): Promise<void> {
+    if (!this.connection) throw new AgyProcessError("Cannot authenticate before the worker starts");
+    await this.withSignal(this.connection.agent.request(methods.agent.authenticate, { methodId }), signal);
+  }
+
+  async openDeferredSession(signal?: AbortSignal): Promise<void> {
+    if (this.sessionIdValue) return;
+    if (!this.connection) throw new AgyProcessError("Cannot open a session before the worker starts");
+    await this.openSession(this.connection.agent, signal);
   }
 
   async *runTurn(content: ContentBlock[] | string, signal?: AbortSignal): AsyncGenerator<AcpEvent> {
@@ -801,16 +836,17 @@ export class AcpWorker {
 
 export async function createAcpWorker(options: AcpWorkerOptions, signal?: AbortSignal): Promise<AcpWorker> {
   if (signal?.aborted) throw new AgyAbortError();
-  // CLI consumer credentials are the sole authentication source. Legacy ACP
-  // method overrides must not select another interactive login mechanism.
+  // CLI consumer credentials or an explicit interactive login authenticate
+  // the server. Worker creation enforces the CLI gate unless the caller
+  // opted into the login flow with skipCliAuthentication.
   const environment = { ...process.env, ...options.environment };
-  await requireCliAuthentication(environment);
+  if (!options.skipCliAuthentication) await requireCliAuthentication(environment);
   if (signal?.aborted) throw new AgyAbortError();
   const detection = options.executable
-    ? { executable: options.executable, args: options.executableArgs }
+    ? { executable: options.executable, args: options.executableArgs, source: "configured" as const }
     : await ensureAcpServer();
   if (signal?.aborted) throw new AgyAbortError();
-  if (options.hostTools) await assertHostToolCompatibility(detection.executable);
+  if (options.hostTools && detection.source !== "catalog") await assertHostToolCompatibility(detection.executable);
   if (signal?.aborted) throw new AgyAbortError();
   if (options.hostTools) {
     const isolated = await hostEnvironment(environment,

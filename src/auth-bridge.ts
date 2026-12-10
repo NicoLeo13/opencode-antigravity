@@ -58,13 +58,11 @@ async function writePrivateJson(path: string, value: unknown): Promise<void> {
  * is left alone; ACP always uses the CLI's personal OAuth credentials.
  * The token itself never enters logs or the OpenCode request path.
  */
-export async function bridgeCliAuthentication(environment: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+async function stageCredentials(environment: NodeJS.ProcessEnv, refreshToken: string): Promise<void> {
   const home = geminiHome(environment);
   const acpDir = join(home, "antigravity-acp");
   const acpPath = join(acpDir, "acp_token.json");
   const settingsPath = join(acpDir, "settings.json");
-  const refreshToken = await resolveCliRefreshToken(environment);
-  if (!refreshToken) return false;
   const settings = await readObject(settingsPath);
   const auth = settings.auth && typeof settings.auth === "object" ? settings.auth : {};
   const existing = await readObject(acpPath);
@@ -87,5 +85,36 @@ export async function bridgeCliAuthentication(environment: NodeJS.ProcessEnv = p
     await mkdir(acpDir, { recursive: true, mode: 0o700 });
     await writePrivateJson(settingsPath, { ...settings, auth: { ...auth, type: "oauth-personal" } });
   }
+}
+
+/** Stage an explicit refresh token (e.g. from an interactive OAuth login or
+ * a stored OpenCode credential refresh) into the ACP profile. */
+export async function stageRefreshedCredentials(environment: NodeJS.ProcessEnv, refreshToken: string): Promise<void> {
+  const token = refreshToken.trim();
+  if (!token) return;
+  await stageCredentials(environment, token);
+}
+
+/** Remove the staged ACP credential (Pi parity: explicit login never
+ * silently reuses the previous account). */
+export async function logoutAntigravity(environment: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const acpDir = join(geminiHome(environment), "antigravity-acp");
+  await rm(join(acpDir, "acp_token.json"), { force: true });
+  const settingsPath = join(acpDir, "settings.json");
+  const settings = await readObject(settingsPath);
+  if (settings.auth && typeof settings.auth === "object") {
+    delete settings.auth;
+    await mkdir(acpDir, { recursive: true, mode: 0o700 });
+    await writePrivateJson(settingsPath, settings);
+  }
+}
+
+export async function bridgeCliAuthentication(environment: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  // Pi parity: a Gemini API key in the environment authenticates the ACP
+  // server directly; no CLI OAuth staging is needed (or wanted) then.
+  if (environment.GEMINI_API_KEY?.trim() || environment.GOOGLE_API_KEY?.trim()) return true;
+  const refreshToken = await resolveCliRefreshToken(environment);
+  if (!refreshToken) return false;
+  await stageCredentials(environment, refreshToken);
   return true;
 }
