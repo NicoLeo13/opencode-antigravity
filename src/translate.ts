@@ -1,4 +1,5 @@
 import { AgyAbortError, AgyError } from "./errors.js";
+import { quotaExhaustion } from "./quota-signals.js";
 import type { AcpEvent } from "./protocol.js";
 import type { ContentBlock, PromptResponse, SessionUpdate } from "@agentclientprotocol/sdk";
 import { canonical } from "./coordinator.js";
@@ -89,11 +90,11 @@ export function usageFromAcp(usage: unknown): AnthropicUsage | undefined {
   }
 
   if (resolvedInput === undefined) {
-    // Legacy ACP reports gross input including cache counters; reject malformed
-    // omitted-total payloads where cache counters exceed input.
-    if (input !== undefined && cacheTotal > input) return undefined;
-    resolvedInput = input === undefined ? 0 : Math.max(0, input - cacheTotal);
-    resolvedOutput = rawOutput;
+    // No totalTokens to disambiguate against: ACP 1.5.0+ semantics (the
+    // admitted runtime), where inputTokens already excludes cache counters
+    // and outputTokens includes thought tokens.
+    resolvedInput = rawInput;
+    resolvedOutput = outputIncludesThoughts ? rawOutput : rawOutput + thoughts;
   }
 
   return {
@@ -103,6 +104,25 @@ export function usageFromAcp(usage: unknown): AnthropicUsage | undefined {
     ...(created !== undefined ? { cache_creation_input_tokens: created } : {}),
     ...(thinking !== undefined ? { output_tokens_details: { thinking_tokens: thinking } } : {}),
   };
+}
+
+export function usageFromPromptResponse(response: PromptResponse): AnthropicUsage | undefined {
+  // Authoritative accounting, mirroring pi-antigravity-acp-provider: standard
+  // ACP usage fields win per-field; when a field is absent there, fall back to
+  // the server's `_meta.quota.token_count` { input_tokens, output_tokens }.
+  // Context occupancy is never substituted for billed usage here.
+  const standard = (response.usage ?? {}) as Record<string, unknown>;
+  const quota = (response._meta as Record<string, unknown> | undefined)?.quota as Record<string, unknown> | undefined;
+  const metaTokens = (quota?.token_count ?? {}) as Record<string, unknown>;
+  const pick = (...values: unknown[]): unknown => values.find((value) => value !== undefined);
+  return usageFromAcp({
+    inputTokens: pick(standard.inputTokens, standard.input_tokens, metaTokens.input_tokens),
+    outputTokens: pick(standard.outputTokens, standard.output_tokens, metaTokens.output_tokens),
+    thoughtTokens: pick(standard.thoughtTokens, standard.thinking_tokens, standard.reasoning_tokens),
+    cachedReadTokens: pick(standard.cachedReadTokens, standard.cacheReadTokens, standard.cache_read_tokens, standard.cachedInputTokens),
+    cachedWriteTokens: pick(standard.cachedWriteTokens, standard.cacheCreationTokens, standard.cache_creation_input_tokens),
+    totalTokens: pick(standard.totalTokens, standard.total_tokens),
+  });
 }
 
 export function addAnthropicUsage(left: AnthropicUsage | undefined, right: AnthropicUsage | undefined): AnthropicUsage | undefined {
@@ -241,7 +261,7 @@ export function mapAcpEvent(event: AcpEvent, state?: AcpTranslationState): Mappe
     if (state.terminal) return { kind: "error", error: new AgyError("protocol", "Conflicting terminal ACP responses") };
     state.terminal = terminal;
   }
-  const usage = usageFromAcp(event.result.usage);
+  const usage = usageFromPromptResponse(event.result);
   if (event.result.stopReason === "cancelled") return { kind: "error", error: new AgyAbortError(), ...(usage ? { usage } : {}) };
   const finishReason: AnthropicFinishReason = event.result.stopReason === "refusal" ? "refusal" : event.result.stopReason === "max_tokens" || event.result.stopReason === "max_turn_requests" ? "max_tokens" : "end_turn";
   return { kind: "result", result: event.result, response: "", finishReason, ...(usage ? { usage } : {}) };
@@ -291,6 +311,14 @@ export async function collectTurn(events: AsyncIterable<AcpEvent>): Promise<Coll
     }
   }
   if (!result) throw new AgyError("protocol", "The ACP agent ended a turn without a result", { code: "agy_acp_missing_result" });
+  const exhaustion = quotaExhaustion(content);
+  if (exhaustion) {
+    throw new AgyError(
+      "quota",
+      exhaustion.resetAt ? `Antigravity usage limit reached; resets at ${exhaustion.resetAt}` : "Antigravity usage limit reached",
+      { code: "agy_quota_exhausted", details: { ...(exhaustion.resetAt ? { resetAt: exhaustion.resetAt } : {}) } },
+    );
+  }
   return { content, reasoning, ...(resultUsage ? { usage: resultUsage } : {}), result, finishReason, segments };
 }
 

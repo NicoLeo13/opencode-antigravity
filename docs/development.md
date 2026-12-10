@@ -44,18 +44,23 @@ Do not trust dependencies broadly: Koffi's optional platform package supplies
 its prebuilt native binary, so its Node-based install script is intentionally
 left untrusted. A clean Bun install and Koffi import were verified on Linux.
 
-## Anthropic usage fallback
+## Anthropic usage accounting
 
-ACP prompt-response usage is authoritative when present, including explicit
-zero values. If it is absent, the proxy may report a fresh measured context
-occupancy as `input_tokens` with zero output tokens. This is an approximation
-of the current context, not per-request token accounting or billing usage.
-Fallback measurements stay bound to the response receipt and execution
-generation. A turn without a new sample may reuse the latest measurement from
-that same generation for up to five minutes, rechecked when each new terminal
-or tool response is emitted. Completed receipt replays retain their original
-response payload. A replacement execution cannot inherit the previous
-generation's occupancy.
+Per-turn usage comes from the ACP prompt response, mirroring
+pi-antigravity-acp-provider: standard `usage` fields are authoritative
+when present (including explicit zero values). Per-field gaps fall back to
+the server's `_meta.quota.token_count` (`input_tokens` / `output_tokens`).
+Cache and thought-token inclusion is resolved against `totalTokens`
+(ACP 1.5.0+ semantics: input excludes cache counters, output includes
+thoughts; legacy gross-input shapes are matched by the same equation).
+When no total is reported, ACP 1.5.0+ semantics apply as-is.
+
+Context occupancy is never reported as billed input tokens. It remains
+available only as context-window telemetry (snapshots with a five-minute
+freshness bound, rechecked when each new terminal or tool response is
+emitted; completed receipt replays retain their original response payload,
+and a replacement execution cannot inherit the previous generation's
+occupancy). Turns without authoritative usage report zero usage.
 
 ## Optional live tests
 

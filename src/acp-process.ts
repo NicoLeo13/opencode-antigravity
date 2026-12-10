@@ -16,6 +16,7 @@ import {
 import { AgyAbortError, AgyError, AgyProcessError, AgyProtocolError, AgyTimeoutError } from "./errors.js";
 import { DEFAULT_MAX_STDERR_BYTES, PROVIDER_ID, PLUGIN_VERSION, configuredPrintTimeoutMs, configuredTurnStallTimeoutMs, type AcpEffort } from "./constants.js";
 import { detectAcpServer, ensureAcpServer } from "./acp-detect.js";
+import { ResourceExhaustionTracker } from "./quota-signals.js";
 import { cliAuthenticationError, requireCliAuthentication } from "./auth-bridge.js";
 import { debug, info, warn } from "./log.js";
 import type { AcpEvent } from "./protocol.js";
@@ -354,6 +355,8 @@ export class AcpWorker {
   private executionActivity = false;
   private authenticationFailure?: AgyError;
   private stderrTail = "";
+  private stderrLineBuffer = "";
+  private activeExhaustionTracker: ResourceExhaustionTracker | null = null;
 
   constructor(options: AcpWorkerOptions, executable: string) {
     this.options = { ...options };
@@ -419,6 +422,10 @@ export class AcpWorker {
       child.stderr.on("data", (chunk: Buffer | string) => {
         const stderr = this.stderrTail + String(chunk);
         this.stderrTail = stderr.slice(-512);
+        this.stderrLineBuffer += String(chunk);
+        const stderrLines = this.stderrLineBuffer.split("\n");
+        this.stderrLineBuffer = stderrLines.pop() ?? "";
+        for (const line of stderrLines) this.activeExhaustionTracker?.noteStderrLine(line);
         if (stderr.includes(BLOCKED_BROWSER_MARKER)) {
           this.authenticationFailure = cliAuthenticationError();
           this.turnEvents?.close(this.authenticationFailure);
@@ -557,6 +564,8 @@ export class AcpWorker {
     let requestPromise: Promise<PromptResponse> | undefined;
     let externalAborted = false;
     let timedOut = false;
+    let exhaustedMessage: string | undefined;
+    let tracker: ResourceExhaustionTracker | undefined;
     let turnWatchdog: TurnActivityWatchdog | undefined;
     let timeoutIdleMs = 0;
     const turnController = new AbortController();
@@ -571,6 +580,12 @@ export class AcpWorker {
         turnController.abort();
       };
       signal?.addEventListener("abort", abort, { once: true });
+      tracker = new ResourceExhaustionTracker((message) => {
+        exhaustedMessage = message;
+        void cancel();
+        turnController.abort();
+      });
+      this.activeExhaustionTracker = tracker;
       /*
        * printTimeoutMs belongs to setup RPCs such as initialize and session
        * creation. It is deliberately not a wall-clock limit for a streamed
@@ -615,6 +630,7 @@ export class AcpWorker {
         while (true) {
           const next = await this.turnEvents.next({ signal: turnController.signal });
           if (next.done) break;
+          tracker.noteProgress();
           if (next.value.event === "result") {
             result = next.value.result;
             break;
@@ -640,6 +656,9 @@ export class AcpWorker {
           }),
         ]);
         await this.stop(true);
+        if (exhaustedMessage) {
+          throw new AgyError("quota", exhaustedMessage, { code: "agy_resource_exhausted" });
+        }
         if (timedOut) {
           throw new AgyTimeoutError(`The ACP prompt timed out after ${Math.ceil(Math.max(timeoutIdleMs, stallMs) / 1_000)} seconds without receiving an ACP stream update`);
         }
@@ -648,6 +667,8 @@ export class AcpWorker {
       await this.stop(true).catch(() => undefined);
       throw asAcpError(error, "The ACP prompt failed");
     } finally {
+      tracker?.dispose();
+      if (this.activeExhaustionTracker === tracker) this.activeExhaustionTracker = null;
       turnWatchdog?.stop();
       if (this.turnWatchdog === turnWatchdog) this.turnWatchdog = null;
       if (!result && !this.stopping && this.connection && this.sessionIdValue) {

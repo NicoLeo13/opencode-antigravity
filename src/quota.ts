@@ -86,7 +86,7 @@ export function parseUsageToQuotaV1(text: string): QuotaV1Response {
   return { version: "quota-v1", entries };
 }
 
-export const DEFAULT_QUOTA_CACHE_TTL_MS = 30_000;
+export const DEFAULT_QUOTA_CACHE_TTL_MS = 60_000;
 /** How often the background refresh keeps the snapshot warm. */
 export const DEFAULT_QUOTA_REFRESH_INTERVAL_MS = 60_000;
 /** A snapshot older than this is not served; the caller waits for a live one. */

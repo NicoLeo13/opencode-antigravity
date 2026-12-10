@@ -17,16 +17,16 @@ test("retry durations and timestamps preserve provider hints", () => {
 });
 test("official ACP cached accounting is not occupancy", () => {
   expect(usageFromAcp({ used: 30_000, size: 100_000 })).toBeUndefined();
-  expect(usageFromAcp({ inputTokens: 10, outputTokens: 2, cachedReadTokens: 3, cachedWriteTokens: 4 })).toEqual({ input_tokens: 3, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 });
+  expect(usageFromAcp({ inputTokens: 10, outputTokens: 2, cachedReadTokens: 3, cachedWriteTokens: 4 })).toEqual({ input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 });
   expect(usageFromAcp({ inputTokens: 3, outputTokens: 2, cachedReadTokens: 4, cachedWriteTokens: 5, totalTokens: 14 })).toEqual({ input_tokens: 3, output_tokens: 2, cache_read_input_tokens: 4, cache_creation_input_tokens: 5 });
   expect(usageFromAcp({ totalTokens: 100 })).toBeUndefined();
   expect(usageFromAcp({ inputTokens: 0, outputTokens: 0 })).toEqual({ input_tokens: 0, output_tokens: 0 });
-  expect(usageFromAcp({ inputTokens: 3, cachedReadTokens: 4 })).toBeUndefined();
+  expect(usageFromAcp({ inputTokens: 3, cachedReadTokens: 4 })).toEqual({ input_tokens: 3, output_tokens: 0, cache_read_input_tokens: 4 });
 });
 test("repeated terminal accounting is one aggregate, not another billable step", async () => {
   const result = { event: "result", sessionId: "s", result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2, cachedReadTokens: 3, cachedWriteTokens: 4 } } } as const;
   const collected = await collectTurn((async function* () { yield result; yield result; })());
-  expect(collected.usage).toEqual({ input_tokens: 3, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 });
+  expect(collected.usage).toEqual({ input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 });
   await expect(collectTurn((async function* () { yield result; yield { ...result, result: { ...result.result, usage: { inputTokens: 20, outputTokens: 2 } } }; })())).rejects.toThrow("Conflicting terminal");
 });
 test("actual V2 classifier sees overflow and terminal invalid request", () => {
