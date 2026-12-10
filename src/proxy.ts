@@ -431,7 +431,7 @@ async function handleMessages(request: Request, body: AnthropicMessageRequest): 
   const requestedEffort = readHeader(request, EFFORT_HEADER);
   const selected = resolveAcpModelSelection(requestedModel, requestedEffort, runtime.catalog);
   const mode: "accept-edits" | "plan" | undefined = process.env.OPENCODE_ANTIGRAVITY_MODE === "accept-edits" || process.env.OPENCODE_ANTIGRAVITY_MODE === "plan" ? process.env.OPENCODE_ANTIGRAVITY_MODE : undefined;
-  const settings = { cwd, model: selected.acpModel, ...(typeof body.max_tokens === "number" ? { outputBudget: body.max_tokens } : {}), ...(selected.effort ? { effort: selected.effort } : {}), ...(mode ? { mode } : {}), cliVersion: runtime.catalog.version, executable: runtime.catalog.executable, catalogScope: runtime.manager.scope, hostTools: true } as const;
+  const settings = { cwd, model: selected.acpModel, ...(typeof body.max_tokens === "number" ? { outputBudget: body.max_tokens } : {}), ...(selected.effort ? { effort: selected.effort } : {}), ...(selected.tierAcpModel ? { effortFallbackModel: selected.tierAcpModel } : {}), ...(mode ? { mode } : {}), cliVersion: runtime.catalog.version, executable: runtime.catalog.executable, catalogScope: runtime.manager.scope, hostTools: true } as const;
   if (metaKind) {
     try {
       const normalized = await normalizePrompt(requestMessages, { allowedRoots: [cwd], hostTools: true, signal: request.signal });
@@ -441,6 +441,7 @@ async function handleMessages(request: Request, body: AnthropicMessageRequest): 
         cwd,
         model: selected.acpModel,
         ...(selected.effort ? { effort: selected.effort } : {}),
+        ...(selected.tierAcpModel ? { effortFallbackModel: selected.tierAcpModel } : {}),
         executable: settings.executable,
         signal: request.signal,
         ...(generated ? { preserveRequest: generated.request } : {}),

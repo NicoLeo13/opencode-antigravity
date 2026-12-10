@@ -30,7 +30,7 @@ export const MESSAGE_HEADER = "x-opencode-antigravity-message";
 export const REQUEST_KIND_HEADER = "x-opencode-antigravity-request-kind";
 export const REQUEST_TOKEN_HEADER = "x-opencode-antigravity-token";
 
-export const SUPPORTED_EFFORTS = ["low", "medium", "high"] as const;
+export const SUPPORTED_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export type AcpEffort = (typeof SUPPORTED_EFFORTS)[number];
 
 export function envNumber(name: string, fallback: number, minimum = 0): number {

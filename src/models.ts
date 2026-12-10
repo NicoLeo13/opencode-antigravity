@@ -7,7 +7,7 @@ export type AcpModel = {
   acpModel: string;
   family?: string;
   effort?: AcpEffort;
-  variants?: Record<string, { effort: AcpEffort; acpModel: string }>;
+  variants?: Record<string, { effort: AcpEffort; acpModel: string; transport?: "selector" | "model" }>;
 };
 
 export type AcpModelCatalog = {
@@ -18,6 +18,49 @@ export type AcpModelCatalog = {
   discoveredAt: number;
   currentModel?: string;
   source: "acp" | "cache" | "empty";
+};
+
+/** Effort tiers the server applies through its `thought_level` config
+ * selector (Pi parity: pi-antigravity-acp-provider FALLBACK_MODELS tiers).
+ * Current servers advertise only base model ids, so tiers for known base
+ * ids are synthesized here; advertised tier siblings always win. The
+ * `gemini-pro-agent` high tier is a distinct wire model, not a selector. */
+export const KNOWN_EFFORT_TIERS: Record<string, Partial<Record<AcpEffort, { acpModel: string; transport?: "selector" | "model" }>>> = {
+  "gemini-3.8-flash": {
+    low: { acpModel: "gemini-3.8-flash-low" },
+    medium: { acpModel: "gemini-3.8-flash-medium" },
+    high: { acpModel: "gemini-3.8-flash-high" },
+  },
+  "gemini-4-hydrogen": {
+    low: { acpModel: "gemini-4-hydrogen-low" },
+    medium: { acpModel: "gemini-4-hydrogen-medium" },
+    high: { acpModel: "gemini-4-hydrogen-high" },
+    xhigh: { acpModel: "gemini-4-hydrogen-xhigh" },
+  },
+  "gemini-4-neon": {
+    low: { acpModel: "gemini-4-neon-low" },
+    medium: { acpModel: "gemini-4-neon-medium" },
+    high: { acpModel: "gemini-4-neon-high" },
+  },
+  "gemini-4-carbon": {
+    low: { acpModel: "gemini-4-carbon-low" },
+    medium: { acpModel: "gemini-4-carbon-medium" },
+    high: { acpModel: "gemini-4-carbon-high" },
+  },
+  "gemini-3.7-flash": {
+    low: { acpModel: "gemini-3.7-flash-low" },
+    medium: { acpModel: "gemini-3.7-flash-medium" },
+    high: { acpModel: "gemini-3.7-flash-high" },
+  },
+  "gemini-3.6-flash": {
+    low: { acpModel: "gemini-3.6-flash-low" },
+    medium: { acpModel: "gemini-3.6-flash-medium" },
+    high: { acpModel: "gemini-3.6-flash-high" },
+  },
+  "gemini-3.1-pro": {
+    low: { acpModel: "gemini-3.1-pro-low" },
+    high: { acpModel: "gemini-pro-agent", transport: "model" },
+  },
 };
 
 /** Unknown/opaque IDs stay opaque. Only advertised, explicitly named effort
@@ -34,8 +77,8 @@ export function acpModelCatalog(
   for (const [id, name] of entries) {
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const suffix = id.match(/^(.*)-(low|medium|high)$/);
-    const namedEffort = name.match(/\((low|medium|high)\)$/i)?.[1].toLowerCase();
+    const suffix = id.match(/^(.*)-(low|medium|high|xhigh)$/);
+    const namedEffort = name.match(/\((low|medium|high|xhigh)\)$/i)?.[1].toLowerCase();
     const grouped = suffix && suffix[2] === namedEffort && !ids.has(suffix[1]);
     exact.push({ id, name, acpModel: id, ...(grouped ? { family: suffix[1], effort: suffix[2] as AcpEffort } : {}) });
   }
@@ -55,10 +98,19 @@ export function acpModelCatalog(
     emitted.add(model.family!);
     models.push({
       id: model.family!, family: model.family,
-      name: model.name.replace(/\s*\((low|medium|high)\)$/i, ""),
-      acpModel: members.find((member) => member.effort === "high")?.id ?? members.find((member) => member.effort === "medium")?.id ?? model.id,
+      name: model.name.replace(/\s*\((low|medium|high|xhigh)\)$/i, ""),
+      acpModel: model.family!,
       variants: Object.fromEntries(members.map((member) => [member.effort!, { effort: member.effort!, acpModel: member.id }])),
     });
+  }
+  for (const model of models) {
+    const tiers = KNOWN_EFFORT_TIERS[model.family ?? model.id];
+    if (!tiers) continue;
+    const synthesized: NonNullable<AcpModel["variants"]> = {};
+    for (const [effort, tier] of Object.entries(tiers)) {
+      synthesized[effort] = { effort: effort as AcpEffort, acpModel: tier.acpModel, ...(tier.transport ? { transport: tier.transport } : {}) };
+    }
+    model.variants = { ...synthesized, ...model.variants };
   }
   return { models, exactModels: exact, executable, version, currentModel, discoveredAt: Date.now(), source: "acp" };
 }
@@ -96,7 +148,7 @@ export function catalogFromSession(response: unknown, executable: string, versio
   }
 }
 
-export type AcpModelSelection = { requestedModel: string; acpModel: string; effort?: AcpEffort };
+export type AcpModelSelection = { requestedModel: string; acpModel: string; effort?: AcpEffort; tierAcpModel?: string };
 
 export function resolveAcpModelSelection(requestedModel: string | undefined, requestedEffort: string | undefined, catalog: AcpModelCatalog): AcpModelSelection {
   const raw = (requestedModel ?? catalog.models[0]?.id ?? "").replace(/^antigravity\//, "").trim();
@@ -104,13 +156,19 @@ export function resolveAcpModelSelection(requestedModel: string | undefined, req
   const model = catalog.models.find((entry) => entry.id === raw) ?? catalog.exactModels.find((entry) => entry.id === raw);
   if (!model) throw new AgyError("unknown_model", `Unknown Antigravity model "${raw}"`, { code: "agy_unknown_model", details: { available: catalog.exactModels.map((entry) => entry.id) } });
   const effort = requestedEffort?.trim().toLowerCase();
-  if (!effort || effort === "default") return { requestedModel: raw, acpModel: model.acpModel };
+  if (!effort || effort === "default") {
+    const tier = model.variants?.high ?? model.variants?.medium ?? model.variants?.low ?? model.variants?.xhigh;
+    return { requestedModel: raw, acpModel: model.acpModel, ...(tier ? { tierAcpModel: tier.acpModel } : {}) };
+  }
   if (!(SUPPORTED_EFFORTS as readonly string[]).includes(effort)) throw new AgyError("invalid_request", `Unsupported effort "${effort}"`, { code: "agy_invalid_effort" });
   const variant = model.variants?.[effort];
-  if (variant) return { requestedModel: raw, acpModel: variant.acpModel };
+  if (variant) {
+    if (variant.transport === "model") return { requestedModel: raw, acpModel: variant.acpModel };
+    return { requestedModel: raw, acpModel: model.family ?? model.id, effort: variant.effort, tierAcpModel: variant.acpModel };
+  }
   const sibling = model.family && catalog.exactModels.find((entry) => entry.family === model.family && entry.effort === effort);
-  if (sibling) return { requestedModel: raw, acpModel: sibling.acpModel };
-  if (model.effort === effort) return { requestedModel: raw, acpModel: model.acpModel };
+  if (sibling) return { requestedModel: raw, acpModel: model.family!, effort: effort as AcpEffort, tierAcpModel: sibling.acpModel };
+  if (model.effort === effort) return { requestedModel: raw, acpModel: model.family ?? model.id, effort: model.effort, tierAcpModel: model.acpModel };
   throw new AgyError("invalid_request", `Antigravity did not advertise effort "${effort}" for "${raw}"`, { code: "agy_invalid_effort" });
 }
 

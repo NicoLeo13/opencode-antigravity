@@ -145,7 +145,7 @@ test("V2 setup registers provider models, integration auth, request hook, and cl
     settings: { baseURL: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/v1$/), apiKey: LOCAL_API_KEY },
   });
   const flash = provider.models.find((model: { id: string }) => model.id === "gemini-3.8-flash");
-  expect(flash.variants.map((variant: { id: string }) => variant.id)).toEqual(["high", "medium", "low"]);
+  expect(flash.variants.map((variant: { id: string }) => variant.id).sort()).toEqual(["high", "low", "medium"]);
   expect(flash.capabilities.tools).toBe(true);
   expect(flash.limit).toEqual({ context: 1_048_576, output: 65_536 });
 
@@ -303,7 +303,7 @@ test("V2 setup registers provider models, integration auth, request hook, and cl
   await modelRequest.callback(fallbackEvent);
   hostModels.set("fallback-selection", { providerID: PROVIDER_ID, id: "gemini-3.8-flash", variant: "medium" });
   expect((await fetch(fallbackEvent.baseURL + "/messages", { method: "POST", headers: { ...fallbackEvent.headers, "content-type": "application/json" }, body: JSON.stringify({ model: "gemini-3.8-flash", messages: [{ role: "user", content: "FAKE_FALLBACK_AVAILABLE" }] }) })).status).toBe(200);
-  expect(await sessionStore.contextSnapshot("fallback-selection")).toMatchObject({ requestedModel: "gemini-3.8-flash-high", model: "gemini-3.8-flash-low" });
+  expect(await sessionStore.contextSnapshot("fallback-selection")).toMatchObject({ requestedModel: "gemini-3.8-flash", model: "gemini-3.8-flash-low" });
   expect(hostModelUpdates).toHaveLength(0);
   expect(hostModels.get("fallback-selection").variant).toBe("medium");
 

@@ -10,11 +10,36 @@ const fixtureCatalog = () => acpModelCatalog("fake", "test", [
 ]);
 
 describe("ACP model catalog", () => {
-  test("maps effort variants to exact Antigravity model ids", () => {
+  test("synthesizes effort variants for base-only server catalogs (Pi parity)", () => {
+    const catalog = acpModelCatalog("fake", "1.5.2", [
+      ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+      ["gemini-4-neon", "Gemini 4 Neon"],
+      ["gemini-4-carbon", "Gemini 4 Carbon"],
+    ]);
+    const hydrogen = catalog.models.find((model) => model.id === "gemini-4-hydrogen")!;
+    expect(Object.keys(hydrogen.variants ?? {}).sort()).toEqual(["high", "low", "medium", "xhigh"]);
+    const low = resolveAcpModelSelection("gemini-4-hydrogen", "low", catalog);
+    expect(low).toMatchObject({ acpModel: "gemini-4-hydrogen", effort: "low", tierAcpModel: "gemini-4-hydrogen-low" });
+    expect(resolveAcpModelSelection("gemini-4-hydrogen", "xhigh", catalog).effort).toBe("xhigh");
+    const providers = buildProviderModels(catalog);
+    expect(providers.find((model) => model.id === "gemini-4-hydrogen")?.variants.map((variant) => variant.id).sort()).toEqual(["high", "low", "medium", "xhigh"]);
+
+    const pro = acpModelCatalog("fake", "1.5.2", [["gemini-3.1-pro", "Gemini 3.1 Pro"]]);
+    const proHigh = resolveAcpModelSelection("gemini-3.1-pro", "high", pro);
+    expect(proHigh.acpModel).toBe("gemini-pro-agent");
+    expect(proHigh.effort).toBeUndefined();
+  });
+
+  test("maps effort variants to base model plus thought_level effort", () => {
     const catalog = fixtureCatalog();
     const selected = resolveAcpModelSelection("gemini-3.8-flash", "low", catalog);
-    expect(selected.acpModel).toBe("gemini-3.8-flash-low");
-    expect(resolveAcpModelSelection("gemini-3.8-flash-high", "low", catalog).acpModel).toBe("gemini-3.8-flash-low");
+    expect(selected.acpModel).toBe("gemini-3.8-flash");
+    expect(selected.effort).toBe("low");
+    expect(selected.tierAcpModel).toBe("gemini-3.8-flash-low");
+    const fromTier = resolveAcpModelSelection("gemini-3.8-flash-high", "low", catalog);
+    expect(fromTier.acpModel).toBe("gemini-3.8-flash");
+    expect(fromTier.effort).toBe("low");
+    expect(fromTier.tierAcpModel).toBe("gemini-3.8-flash-low");
   });
 
   test("exposes one named family instead of duplicate effort-suffixed rows", () => {
@@ -30,7 +55,7 @@ describe("ACP model catalog", () => {
     const models = buildProviderModels(catalog);
     const flash = models.find((model) => model.id === "gemini-3.8-flash")!;
     expect(flash.limit).toEqual({ context: 1_048_576, output: 65_536 });
-    expect(flash.variants.map((variant) => variant.id)).toEqual(["high", "medium", "low"]);
+    expect(flash.variants.map((variant) => variant.id).sort()).toEqual(["high", "low", "medium"]);
     expect(flash.capabilities).toEqual({ tools: true, input: ["text", "image"], output: ["text"] });
     expect(flash.status).toBe("active");
     expect(researchedMetadataFor({ id: "gpt-oss-120b-medium", name: "GPT-OSS", acpModel: "gpt-oss-120b-medium", family: "gpt-oss-120b", effort: "medium" })?.output).toBe(32_768);

@@ -37,6 +37,9 @@ export type AcpWorkerOptions = {
   environment?: Record<string, string | undefined>;
   model?: string;
   effort?: AcpEffort;
+  /** Legacy tier model id to use when the live model selector does not
+   * advertise the base id (effort carried by the model id itself). */
+  effortFallbackModel?: string;
   sessionId?: string;
   mode?: "accept-edits" | "plan";
   catalogScope?: string;
@@ -523,33 +526,54 @@ export class AcpWorker {
     }
     if (!Array.isArray(configOptions)) return;
     const options = configOptions as Array<{ id?: unknown; category?: unknown; options?: Array<{ value?: unknown }>; currentValue?: unknown }>;
-    const desired: Array<{ ids: string[]; value: string | undefined }> = [
-      { ids: ["model"], value: this.options.model },
-      { ids: ["effort", "thought_level", "reasoning_effort"], value: this.options.effort },
-      { ids: ["mode"], value: this.options.mode === "accept-edits" ? "auto_edit" : this.options.mode === "plan" ? "default" : this.options.mode },
-    ];
-    for (const item of desired) {
-      if (!item.value) continue;
-      const option = options.find((candidate) => item.ids.includes(String(candidate.id)) || item.ids[0] === "model" && candidate.category === "model");
-      if (!option) continue;
-      const values = item.ids[0] === "model" && this.catalog ? this.catalog.exactModels.map((model) => model.id)
-        : Array.isArray(option.options) ? option.options.map((entry) => String(entry.value)) : [];
-      const value = values.length
-        ? values.find((entry) => entry === item.value)
-        : item.value;
-      if (!value || (values.length > 0 && !values.includes(value))) {
-        throw new AgyError("unknown_model", `The ACP session does not support the requested ${String(option.id)} value`, {
-          code: "agy_acp_config_value",
-          details: { configId: String(option.id), available: values },
-        });
-      }
-      if (item.ids[0] === "model") this.actualModelValue = undefined;
+    const optionValues = (option: typeof options[number] | undefined): string[] =>
+      Array.isArray(option?.options) ? option.options.map((entry) => String(entry.value)) : [];
+    const applyOption = async (option: typeof options[number], value: string) => {
       const updated = await this.withSignal(agent.request(methods.agent.session.setConfigOption, {
         sessionId: this.sessionIdValue,
         configId: String(option.id),
         value,
       }), signal);
       this.recordModels(updated);
+    };
+    const configValueError = (option: typeof options[number], values: string[]) => new AgyError("unknown_model", `The ACP session does not support the requested ${String(option.id)} value`, {
+      code: "agy_acp_config_value",
+      details: { configId: String(option.id), available: values },
+    });
+    // Pi parity split selection: base model through the model selector plus
+    // the effort through the thought_level selector. Servers that only
+    // advertise tier model ids keep working via the tier fallback id.
+    const modelOption = options.find((candidate) => String(candidate.id) === "model" || candidate.category === "model");
+    const effortOption = options.find((candidate) => ["effort", "thought_level", "reasoning_effort"].includes(String(candidate.id)));
+    let effortThroughModel = false;
+    if (this.options.model && modelOption) {
+      const liveValues = optionValues(modelOption);
+      const values = liveValues.length ? liveValues : (this.catalog ? this.catalog.exactModels.map((model) => model.id) : []);
+      let modelValue: string | undefined;
+      if (values.length === 0 || values.includes(this.options.model)) modelValue = this.options.model;
+      else if (this.options.effortFallbackModel && values.includes(this.options.effortFallbackModel)) {
+        modelValue = this.options.effortFallbackModel;
+        effortThroughModel = true;
+      }
+      if (!modelValue) throw configValueError(modelOption, values);
+      this.actualModelValue = undefined;
+      await applyOption(modelOption, modelValue);
+    }
+    if (this.options.effort && !effortThroughModel && effortOption) {
+      const values = optionValues(effortOption);
+      const value = values.find((entry) => entry === this.options.effort);
+      if (!value) throw configValueError(effortOption, values);
+      await applyOption(effortOption, value);
+    }
+    const modeValue = this.options.mode === "accept-edits" ? "auto_edit" : this.options.mode === "plan" ? "default" : this.options.mode;
+    if (modeValue) {
+      const option = options.find((candidate) => String(candidate.id) === "mode");
+      if (option) {
+        const values = optionValues(option);
+        const value = values.length ? values.find((entry) => entry === modeValue) : modeValue;
+        if (!value || (values.length > 0 && !values.includes(value))) throw configValueError(option, values);
+        await applyOption(option, value);
+      }
     }
   }
 

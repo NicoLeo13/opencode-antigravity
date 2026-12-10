@@ -30,6 +30,7 @@ export type SessionSettings = {
   model: string;
   outputBudget?: number;
   effort?: AcpEffort;
+  effortFallbackModel?: string;
   mode?: "accept-edits" | "plan";
   cliVersion?: string | null;
   executable?: string;
@@ -73,6 +74,7 @@ function settingsSignature(settings: SessionSettings): string {
     cwd: settings.cwd,
     model: settings.model,
     effort: settings.effort ?? null,
+    effortFallbackModel: settings.effortFallbackModel ?? null,
     mode: settings.mode ?? null,
     catalogScope: settings.catalogScope,
     mcpServers: settings.mcpServers,
@@ -116,6 +118,7 @@ function workerOptions(settings: SessionSettings, sessionId?: string): AcpWorker
     catalogScope: settings.catalogScope,
     model: settings.model,
     effort: settings.effort,
+    effortFallbackModel: settings.effortFallbackModel,
     sessionId,
     mode: settings.mode,
     hostTools: settings.hostTools,

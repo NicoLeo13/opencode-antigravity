@@ -13,6 +13,7 @@ export type OneShotSettings = {
   cwd: string;
   model: string;
   effort?: AcpEffort;
+  effortFallbackModel?: string;
   executable?: string;
   signal?: AbortSignal;
   /** Keep the current generate request intact; reject rather than silently truncate. */
@@ -85,6 +86,7 @@ export async function runAcpOneShot(prompt: string, settings: OneShotSettings): 
       executable: settings.executable,
       model: settings.model,
       effort: settings.effort,
+      effortFallbackModel: settings.effortFallbackModel,
       mode: "plan",
       hostTools: true,
       utilityDirectory: utilityCwd,

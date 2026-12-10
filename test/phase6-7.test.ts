@@ -183,7 +183,10 @@ test("session current low selection does not mutate family default", () => {
   const high = acpModelCatalog("fake", null, entries, "foo-high");
   const low = acpModelCatalog("fake", null, entries, "foo-low");
   expect(resolveAcpModelSelection("foo", undefined, low).acpModel).toBe(resolveAcpModelSelection("foo", undefined, high).acpModel);
-  expect(resolveAcpModelSelection("foo", "low", low).acpModel).toBe("foo-low");
+  const lowSelection = resolveAcpModelSelection("foo", "low", low);
+  expect(lowSelection.acpModel).toBe("foo");
+  expect(lowSelection.effort).toBe("low");
+  expect(lowSelection.tierAcpModel).toBe("foo-low");
 });
 
 test("promoted result images associate only an unambiguous immediate group", () => {
