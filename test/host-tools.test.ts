@@ -514,6 +514,8 @@ test("clearing instructions during a parked tool turn rebuilds without old instr
 });
 
 test("normalizes filePath/file_path to path when schema declares only path and preserves parked occupancy", async () => {
+  const previousToolBridge = process.env.OPENCODE_ANTIGRAVITY_TOOL_BRIDGE;
+  process.env.OPENCODE_ANTIGRAVITY_TOOL_BRIDGE = "all";
   const { sessionPool } = await import("../src/session-pool.js");
   const { HostBridge, handleHostMcp } = await import("../src/host-tools.js");
   const pathTools = [
@@ -634,6 +636,8 @@ test("normalizes filePath/file_path to path when schema declares only path and p
     expect(finalEvents.some((e) => e.event === "result")).toBe(true);
     expect(JSON.stringify(finalEvents)).toContain("RES_0");
   } finally {
+    if (previousToolBridge === undefined) delete process.env.OPENCODE_ANTIGRAVITY_TOOL_BRIDGE;
+    else process.env.OPENCODE_ANTIGRAVITY_TOOL_BRIDGE = previousToolBridge;
     releaseBatch();
     receiptSpy.mockRestore();
     await customBridge.close();

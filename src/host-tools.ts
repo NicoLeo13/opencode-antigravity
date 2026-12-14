@@ -11,6 +11,8 @@ import { freezeContextOccupancy } from "./telemetry.js";
 import type { ContentBlock } from "@agentclientprotocol/sdk";
 import { MAX_MEDIA_BYTES, validateMediaBlocks } from "./attachments.js";
 import { blockBudget } from "./budget.js";
+import { planHostToolProjection, toolBridgeMode } from "./tool-projection.js";
+import { warn } from "./log.js";
 
 export type HostTool = { name: string; description?: string; input_schema: Record<string, unknown> };
 export type HostCall = { type: "tool_use"; id: string; name: string; input: Record<string, unknown> };
@@ -231,7 +233,12 @@ export class HostBridge {
         const call = calls.find(p => p?.type === "tool_use" && p.id === id);
         if (call && canonical(saved.call) !== canonical(call)) throw new AgyError("invalid_request", "Tool call conflicts with its originating record");
       }
-      const tools = parseHostTools(input.tools);
+      const parsedTools = parseHostTools(input.tools);
+      const projection = planHostToolProjection(parsedTools, toolBridgeMode());
+      const tools = projection.tools;
+      if (projection.omissions.length) {
+        warn("Host tools omitted from the ACP bridge (toolBridge=ecosystem)", { omissions: projection.omissions.map((omission) => omission.name) });
+      }
       const signature = profile(tools, input.settings);
       const nextInstructions = hostInstructions(input.system);
       if (this.active) {
