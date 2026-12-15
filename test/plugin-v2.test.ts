@@ -7,6 +7,7 @@ import { chmod, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AntigravityPlugin, INTEGRATION_ID, PLUGIN_ID } from "../src/index.js";
+import { BATCHING_GUIDANCE } from "../src/host-tools.js";
 import {
   DIRECTORY_HEADER,
   EFFORT_HEADER,
@@ -210,7 +211,7 @@ test("V2 setup registers provider models, integration auth, request hook, and cl
   const firstPure = await sendPure("pure-system", pureMessages);
   const promptLog = async () => (await readFile(process.env.FAKE_ACP_PROMPT_LOG!, "utf8")).trim().split("\n").map(line => JSON.parse(line));
   expect((await promptLog()).at(-1).prompt).toEqual([
-    { type: "text", text: "<instruction>\nSearch carefully. Do not write files.\n</instruction>" },
+    { type: "text", text: `<instruction>\nSearch carefully. Do not write files.\n\n${BATCHING_GUIDANCE}\n</instruction>` },
     { type: "text", text: intro },
   ]);
   const binding = async (id: string) => (await sessionStore.entries()).find(([, record]) => record.conversation?.hostSessionID === id)![1];
@@ -218,14 +219,17 @@ test("V2 setup registers provider models, integration auth, request hook, and cl
   const continuation = [...pureMessages, { role: "assistant", content: firstPure.content }, { role: "user", content: "Continue the task" }];
   await sendPure("pure-system", continuation);
   expect((await promptLog()).at(-1).prompt).toEqual([
-    { type: "text", text: "<instruction>\nSearch carefully. Do not write files.\n</instruction>" },
+    { type: "text", text: `<instruction>\nSearch carefully. Do not write files.\n\n${BATCHING_GUIDANCE}\n</instruction>` },
     { type: "text", text: "Continue the task" },
   ]);
   expect((await binding("pure-system")).sessionId).toBe(beforeContinue.sessionId);
   for (const [index, system] of ["", " \n\t", undefined].entries()) {
     configuredSystem = system;
     await sendPure(`empty-system-${index}`, pureMessages);
-    expect((await promptLog()).at(-1).prompt).toEqual([{ type: "text", text: intro }]);
+    expect((await promptLog()).at(-1).prompt).toEqual([
+      { type: "text", text: `<instruction>\n${BATCHING_GUIDANCE}\n</instruction>` },
+      { type: "text", text: intro },
+    ]);
   }
   // Clearing a configured system must retire the remote instructions as well.
   await sendPure("pure-system", [...continuation, { role: "user", content: "Continue without instructions" }]);

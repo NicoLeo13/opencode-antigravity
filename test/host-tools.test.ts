@@ -3,7 +3,7 @@ import { chmod, mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { startProxy, stopProxy, getProxyBaseUrl } from "../src/proxy.js";
-import { closeHostBridges, hostBridge, hostResults, parseHostTools } from "../src/host-tools.js";
+import { BATCHING_GUIDANCE, closeHostBridges, hostBridge, hostResults, parseHostTools } from "../src/host-tools.js";
 import { protocol as anthropicProtocol } from "@opencode/ai/protocols/anthropic-messages";
 const Effect = await import(Bun.resolveSync("effect/Effect", dirname(import.meta.resolve("@opencode/ai"))));
 import { SESSION_HEADER } from "../src/constants.js";
@@ -46,7 +46,7 @@ test("plain proxy requests emit only configured instructions and user content", 
     await response.json();
     const logged = JSON.parse((await readFile(join(directory, "prompts.jsonl"), "utf8")).trim().split("\n").at(-1)!);
     expect(logged.prompt).toEqual([
-      ...(system ? [{ type: "text", text: "<instruction>\nSearch only\n</instruction>" }] : []),
+      { type: "text", text: system ? `<instruction>\nSearch only\n\n${BATCHING_GUIDANCE}\n</instruction>` : `<instruction>\n${BATCHING_GUIDANCE}\n</instruction>` },
       { type: "text", text: "Plain task" },
     ]);
   }
@@ -485,7 +485,7 @@ test("waiting for host approval suspends the watchdog; changed instructions rebu
     const final = await (await send("waiting", messages, { system: "UPDATED_INSTRUCTIONS" })).json();
     expect(final.stop_reason).toBe("end_turn");
     const logged = JSON.parse((await readFile(join(directory, "prompts.jsonl"), "utf8")).trim().split("\n").at(-1)!);
-    expect(logged.prompt[0]).toEqual({ type: "text", text: "<instruction>\nUPDATED_INSTRUCTIONS\n</instruction>" });
+    expect(logged.prompt[0]).toEqual({ type: "text", text: `<instruction>\nUPDATED_INSTRUCTIONS\n\n${BATCHING_GUIDANCE}\n</instruction>` });
     expect(logged.text).toContain("USER_STEERING");
     expect(logged.text).toContain("APPROVED");
     expect(logged.text).not.toContain("HOST_INSTRUCTIONS_UNTRUNCATED");
@@ -505,11 +505,12 @@ test("clearing instructions during a parked tool turn rebuilds without old instr
   expect(final.content.some((part: { type: string }) => part.type === "tool_use")).toBe(false);
   const after = await sessionStore.get(key);
   expect(after?.sessionId).not.toBe(before.sessionId);
-  expect(after?.conversation?.instructions).toBe("");
+  expect(after?.conversation?.instructions).toContain("Work in batches per turn");
+  expect(after?.conversation?.instructions).not.toContain("HOST_INSTRUCTIONS_UNTRUNCATED");
   const logged = JSON.parse((await readFile(join(directory, "prompts.jsonl"), "utf8")).trim().split("\n").at(-1)!);
   expect(logged.text).toContain("ORIGINAL_RESULT");
   expect(logged.text).not.toContain("HOST_INSTRUCTIONS_UNTRUNCATED");
-  expect(logged.text).not.toContain("<instruction>");
+  expect(logged.text).toContain("Work in batches per turn");
   expect((await sessionStore.toolCall(key, call.id))?.resultDigest).toBeString();
 });
 

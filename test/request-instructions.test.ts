@@ -18,7 +18,7 @@ test("configured system replaces generated context without changing user/history
   expect(rewritten.headers.get("x-test")).toBe("preserved");
   expect(rewritten.headers.has("content-length")).toBe(false);
   expect(await request.json()).toEqual(body);
-  expect(hostInstructions("Search carefully.\nDo not write files.")).toBe("<instruction>\nSearch carefully.\nDo not write files.\n</instruction>");
+  expect(hostInstructions("Search carefully.\nDo not write files.")).toContain("<instruction>\nSearch carefully.\nDo not write files.\n\nWork in batches per turn:");
 });
 
 test("missing, empty and whitespace-only agent system never fall back to generated text", async () => {
@@ -29,7 +29,8 @@ test("missing, empty and whitespace-only agent system never fall back to generat
     const rewritten = await withAgentSystem(request, system);
     const body = await rewritten.json();
     expect(body.system).toBe("");
-    expect(hostInstructions(body.system)).toBe("");
+    expect(hostInstructions(body.system)).toContain("Work in batches per turn");
+    expect(hostInstructions(body.system)).not.toContain("GENERATED");
     expect(body.messages).toEqual([{ role: "user", content: "Task" }]);
   }
 });

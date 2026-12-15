@@ -82,9 +82,18 @@ export function hostResults(messages: unknown): Map<string, ToolResult> {
   return result;
 }
 
+/** Batching guidance the ACP runtime no longer ships in its server-side
+ * prompt (verified absent from the 1.5.2 runtime; still present in the
+ * interactive agy CLI prompt). Without it the model tends to one tool
+ * call per turn, and every extra turn re-counts the full session context.
+ * Mirrors BATCHING_GUIDANCE in pi-antigravity-acp-provider. */
+export const BATCHING_GUIDANCE =
+  "Work in batches per turn: issue every independent search, read, edit, or write you need next in the same turn; read whole files when they fit your tool limits (otherwise substantial ranges, plus the top of the file if you may edit it); chain dependent shell steps with && and run independent checks together so execution and verification happen in a single command where possible. Never make one tool call per turn when independent calls are available, never repeat a search or re-read unchanged content, and fix all reported errors before re-running. Efficiency never means skipping checks: do not re-run passing tests or diffs without new edits.";
+
 export function hostInstructions(system: unknown): string {
   const text = extractTextContent(system);
-  return text.trim() ? `<instruction>\n${text}\n</instruction>` : "";
+  const body = text.trim() ? `${text}\n\n${BATCHING_GUIDANCE}` : BATCHING_GUIDANCE;
+  return `<instruction>\n${body}\n</instruction>`;
 }
 
 // Reloaded modules must keep live MCP waiters and endpoint tokens together.
