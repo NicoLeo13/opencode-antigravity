@@ -26,6 +26,12 @@ export type AcpModelCatalog = {
  * ids are synthesized here; advertised tier siblings always win. The
  * `gemini-pro-agent` high tier is a distinct wire model, not a selector. */
 export const KNOWN_EFFORT_TIERS: Record<string, Partial<Record<AcpEffort, { acpModel: string; transport?: "selector" | "model" }>>> = {
+  "gemini-helium": {
+    low: { acpModel: "gemini-helium-low" },
+    medium: { acpModel: "gemini-helium-medium" },
+    high: { acpModel: "gemini-helium-high" },
+    xhigh: { acpModel: "gemini-helium-xhigh" },
+  },
   "gemini-3.8-flash": {
     low: { acpModel: "gemini-3.8-flash-low" },
     medium: { acpModel: "gemini-3.8-flash-medium" },

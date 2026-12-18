@@ -28,6 +28,15 @@ describe("ACP model catalog", () => {
     const proHigh = resolveAcpModelSelection("gemini-3.1-pro", "high", pro);
     expect(proHigh.acpModel).toBe("gemini-pro-agent");
     expect(proHigh.effort).toBeUndefined();
+
+    const heliumCatalog = acpModelCatalog("fake", "1.5.2", [["gemini-helium", "Gemini Helium"]]);
+    const helium = heliumCatalog.models.find((model) => model.id === "gemini-helium")!;
+    expect(Object.keys(helium.variants ?? {}).sort()).toEqual(["high", "low", "medium", "xhigh"]);
+    expect(resolveAcpModelSelection("gemini-helium", "xhigh", heliumCatalog)).toMatchObject({
+      acpModel: "gemini-helium",
+      effort: "xhigh",
+      tierAcpModel: "gemini-helium-xhigh",
+    });
   });
 
   test("maps effort variants to base model plus thought_level effort", () => {
@@ -59,6 +68,15 @@ describe("ACP model catalog", () => {
     expect(flash.capabilities).toEqual({ tools: true, input: ["text", "image"], output: ["text"] });
     expect(flash.status).toBe("active");
     expect(researchedMetadataFor({ id: "gpt-oss-120b-medium", name: "GPT-OSS", acpModel: "gpt-oss-120b-medium", family: "gpt-oss-120b", effort: "medium" })?.output).toBe(32_768);
+
+    const heliumCatalog = acpModelCatalog("fake", "1.5.2", [["gemini-helium", "Gemini Helium"]]);
+    const heliumModel = buildProviderModels(heliumCatalog).find((model) => model.id === "gemini-helium")!;
+    expect(heliumModel.limit).toEqual({ context: 1_048_576, output: 65_536 });
+    expect(heliumModel.name).not.toContain("limits estimated");
+    expect(researchedMetadataFor({ id: "gemini-helium-xhigh", name: "Gemini Helium (xHigh)", acpModel: "gemini-helium-xhigh" })).toMatchObject({
+      context: 1_048_576,
+      output: 65_536,
+    });
   });
 
 });

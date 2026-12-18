@@ -34,6 +34,13 @@ const TEXT_OUTPUT = ["text"];
  * API documentation.
  */
 const RESEARCHED: Record<string, ResearchedModelMetadata> = {
+  "gemini-helium": {
+    context: 1_048_576,
+    output: 65_536,
+    source: "google-api",
+    sources: ["https://aistudio.google.com/docs/models", "https://aistudio.google.com/docs/pricing"],
+    underlying: { input: GOOGLE_MULTIMODAL, output: TEXT_OUTPUT, attachment: true, reasoning: true, toolcall: true, structured: true, temperature: false },
+  },
   "gemini-3.8-flash": {
     context: 1_048_576,
     output: 65_536,
@@ -96,7 +103,7 @@ const RESEARCHED: Record<string, ResearchedModelMetadata> = {
 function canonicalId(model: AcpModel): string {
   let id = model.id.toLowerCase().replace(/^antigravity\//, "");
   if (model.family) id = model.family.toLowerCase();
-  else id = id.replace(/-(?:low|medium|high)$/i, "");
+  else id = id.replace(/-(?:low|medium|high|xhigh)$/i, "");
   if (id === "gemini-3.1-pro") return "gemini-3.1-pro-preview";
   if (id === "claude-opus-4-6-thinking") return "claude-opus-4-6";
   return id;
